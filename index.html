@@ -136,6 +136,7 @@ table.ovt tr:last-child td{border-bottom:0}
       <label>Akumulators rītā, %<input type="number" id="f-s0" inputmode="numeric" min="0" max="100" step="1" placeholder="80"></label>
       <label>Akumulators vakarā, %<input type="number" id="f-s1" inputmode="numeric" min="0" max="100" step="1" placeholder="55"></label>
       <label>Āra temperatūra, °C<span class="tempwrap"><input type="text" id="f-temp" inputmode="decimal" autocomplete="off" placeholder="-3"><button type="button" class="signbtn" id="t-sign" aria-label="Mainīt zīmi starp plus un mīnus">+/−</button></span></label>
+      <label class="full">Auto rādītais patēriņš, kWh/100 km (nav obligāti)<input type="text" id="f-car" inputmode="decimal" autocomplete="off" placeholder="23,0"></label>
       <div style="display:flex;flex-direction:column;gap:4px;font-size:.8rem;color:var(--mute)">Priekšsildīšana
         <div class="seg" role="group" aria-label="Priekšsildīšana">
           <button type="button" id="p-yes" aria-pressed="false">Jā</button>
@@ -155,6 +156,12 @@ table.ovt tr:last-child td{border-bottom:0}
     <h2>Patēriņš pēc apstākļiem</h2>
     <div class="bars" id="bars"></div>
     <p class="note">kWh rēķina no paneļa % un akumulatora ietilpības, tāpēc tas ir novērtējums. Rēķina tikai dienas bez izlaistām dienām un bez uzlādes dienas laikā.</p>
+  </div>
+
+  <div class="card" id="calcard" hidden>
+    <h2>Ietilpības salīdzinājums ar auto</h2>
+    <p class="note" id="cal-txt"></p>
+    <button class="btn ghost small" type="button" id="cal-use" hidden>Izmantot šo ietilpību</button>
   </div>
 
   <div class="card">
@@ -264,6 +271,7 @@ table.ovt tr:last-child td{border-bottom:0}
         else if(e.soc0==null||e.soc1==null) r.why="nav %";
         else if(e.soc0<e.soc1) r.why="uzlāde dienā";
         else { r.kwh=(e.soc0-e.soc1)/100*cap; if(r.kwh>0) r.cons=r.kwh/r.km*100; }
+        if(r.cons!=null && e.car!=null && e.car>0 && (e.soc0-e.soc1)>=5){ r.carkwh=e.car*r.km/100; r.impl=r.carkwh/((e.soc0-e.soc1)/100); }
       }
       out.push(r);
     }
@@ -275,6 +283,7 @@ table.ovt tr:last-child td{border-bottom:0}
     return {n:n,km:km,kwh:kwh,cons:km>0?kwh/km*100:null};
   }
 
+  var calImpl=null;
   /* ====== attēlošana ====== */
   function render(){
     var rows=compute();
@@ -305,6 +314,18 @@ table.ovt tr:last-child td{border-bottom:0}
       b.appendChild(n); b.appendChild(v); b.appendChild(t); b.appendChild(m); bars.appendChild(b);
     });
 
+    var cal=rows.filter(function(r){return r.impl!=null;}), cc=$("calcard");
+    cc.hidden=!cal.length; $("cal-use").hidden=true;
+    if(cal.length){
+      var sk=0,sc=0; cal.forEach(function(r){ sk+=r.carkwh; sc+=(r.e.soc0-r.e.soc1)/100; });
+      var impl=sk/sc, jr=0; cal.forEach(function(r){ jr+=r.cons; });
+      var jc=agg(cal,function(){return true;}), cm=0,ck=0; cal.forEach(function(r){ cm+=r.km; ck+=r.carkwh; });
+      calImpl=Math.round(impl*10)/10;
+      $("cal-txt").textContent="Dienas ar auto rādījumu: "+cal.length+" ("+fmtKm(cm)+" km). Žurnāls: "+f1(jc.cons)+" kWh/100 km, auto: "+f1(ck/cm*100)+" kWh/100 km. Efektīvā ietilpība pēc auto datiem: "+f1(impl)+" kWh (iestatīta "+f1(state.cap)+")."+(cal.length<5?" Datu vēl maz, ņem vērā pēc vairākām dienām.":"");
+      $("cal-use").hidden=Math.abs(calImpl-state.cap)<0.2;
+      $("cal-use").textContent="Iestatīt ietilpību "+f1(calImpl)+" kWh";
+    }
+
     var list=$("list"); list.textContent="";
     if(!rows.length){
       var em=document.createElement("div"); em.className="empty";
@@ -322,6 +343,7 @@ table.ovt tr:last-child td{border-bottom:0}
       if(e.temp!=null) bits.push(String(e.temp).replace(".",",")+" °C");
       if(e.pre===true) bits.push("priekšsildīšana");
       if(r.kwh!=null) bits.push(f1(r.kwh)+" kWh");
+      if(e.car!=null) bits.push("auto "+f1(e.car));
       s.textContent=bits.join(" · ");
       mid.appendChild(l1); mid.appendChild(s);
       var c=document.createElement("span"); c.className="c";
@@ -339,7 +361,7 @@ table.ovt tr:last-child td{border-bottom:0}
   function fillForm(e){
     $("f-date").value=e.date; $("f-odo").value=e.odo==null?"":e.odo;
     $("f-s0").value=e.soc0==null?"":e.soc0; $("f-s1").value=e.soc1==null?"":e.soc1;
-    $("f-temp").value=e.temp==null?"":e.temp; setPre(e.pre===undefined?null:e.pre);
+    $("f-temp").value=e.temp==null?"":e.temp; $("f-car").value=e.car==null?"":String(e.car).replace(".",","); setPre(e.pre===undefined?null:e.pre);
   }
   function note(msg,warn){ var n=$("form-note"); n.textContent=msg; n.className="note"+(warn?" warn":""); }
   function resetForm(keepNote){
@@ -360,13 +382,14 @@ table.ovt tr:last-child td{border-bottom:0}
 
   $("form").addEventListener("submit",function(ev){
     ev.preventDefault();
-    var date=$("f-date").value, odo=num($("f-odo").value), s0=num($("f-s0").value), s1=num($("f-s1").value), t=parseTemp($("f-temp").value);
+    var date=$("f-date").value, odo=num($("f-odo").value), s0=num($("f-s0").value), s1=num($("f-s1").value), t=parseTemp($("f-temp").value), car=parseTemp($("f-car").value);
     if(!date||odo==null){ note("Ievadi datumu un odometru.",true); return; }
     if(t!==null && isNaN(t)){ note("Temperatūrai ievadi skaitli, piemēram -3.",true); return; }
+    if(car!==null && (isNaN(car)||car<=0||car>80)){ note("Auto patēriņam ievadi skaitli, piemēram 23,0.",true); return; }
     if((s0!=null&&(s0<0||s0>100))||(s1!=null&&(s1<0||s1>100))){ note("Akumulatora % jābūt no 0 līdz 100.",true); return; }
     var prev=null; Object.keys(state.entries).sort().forEach(function(k){ if(k<date) prev=state.entries[k]; });
     if(prev&&prev.odo!=null&&odo<prev.odo){ note("Odometrs ir mazāks nekā "+fmtDate(prev.date)+" ("+fmtKm(prev.odo)+" km). Pārbaudi ciparus.",true); return; }
-    state.entries[date]={date:date,odo:odo,soc0:s0,soc1:s1,temp:t,pre:pre,upd:Date.now()};
+    state.entries[date]={date:date,odo:odo,soc0:s0,soc1:s1,temp:t,car:car,pre:pre,upd:Date.now()};
     delete state.dels[date]; persist(); render(); resetForm(true); note("Saglabāts "+fmtDate(date)+"."); scheduleSync();
   });
   $("del").addEventListener("click",function(){
@@ -379,11 +402,15 @@ table.ovt tr:last-child td{border-bottom:0}
     if(v==null||v<20||v>100){ $("f-cap").value=state.cap; return; }
     state.cap=v; state.capUpd=Date.now(); persist(); render(); scheduleSync();
   });
+  $("cal-use").addEventListener("click",function(){
+    if(calImpl==null||calImpl<20||calImpl>100) return;
+    state.cap=calImpl; state.capUpd=Date.now(); $("f-cap").value=calImpl; persist(); render(); scheduleSync();
+  });
   $("csv").addEventListener("click",function(){
-    var rows=compute(), lines=["Datums;Odometrs;km;Akum_rita_%;Akum_vakara_%;Temp_C;Priekssildisana;kWh;kWh_100km"];
+    var rows=compute(), lines=["Datums;Odometrs;km;Akum_rita_%;Akum_vakara_%;Temp_C;Priekssildisana;kWh;kWh_100km;Auto_kWh_100km"];
     rows.forEach(function(r){ var e=r.e;
       lines.push([e.date,e.odo,r.km==null?"":r.km,e.soc0==null?"":e.soc0,e.soc1==null?"":e.soc1,e.temp==null?"":e.temp,
-        e.pre===true?"Ja":(e.pre===false?"Ne":""),r.kwh==null?"":r.kwh.toFixed(2).replace(".",","),r.cons==null?"":r.cons.toFixed(1).replace(".",",")].join(";"));
+        e.pre===true?"Ja":(e.pre===false?"Ne":""),r.kwh==null?"":r.kwh.toFixed(2).replace(".",","),r.cons==null?"":r.cons.toFixed(1).replace(".",","),e.car==null?"":String(e.car).replace(".",",")].join(";"));
     });
     var blob=new Blob(["﻿"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"});
     var a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download="ID3_zurnals.csv";
